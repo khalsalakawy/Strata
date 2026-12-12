@@ -2263,7 +2263,7 @@ int hip_wmma_arch(int dev) {
         static bool told = false;
         if (!told && (mode >= 1 || arch[dev] == 2)) {
             told = true;
-            const bool on = (arch[dev] == 2 && (mode >= 1 || strata::core::kGfx12PromptDefaultsOn)) || (arch[dev] == 1 && mode >= 1);
+            const bool on = (arch[dev] == 2 && (mode >= 1 || strata::core::kGfx12HipWmmaDefaultOn)) || (arch[dev] == 1 && mode >= 1);
             if (mode >= 1 || on)
                 std::fprintf(stderr, "strata: %sthe prompt attention on matrix cores %s (%s)%s\n", mode >= 1 ? "STRATA_HIP_WMMA: " : "",
                              !on ? "unavailable" : (mode == 2 ? "chosen per call" : "on"), prop.gcnArchName,
@@ -2292,7 +2292,7 @@ bool hip_wmma_usable(int64_t n_q, int64_t cap) {
     if (arch == 3) return false;
     if (mode == 1) return true;
     if (mode == 2) return hip_wmma_auto_pick(arch, n_q, cap);
-    return arch == 2 && strata::core::kGfx12PromptDefaultsOn;   // unset: the gfx12 default (Linux; Windows is opt-in until tested there)
+    return arch == 2 && strata::core::kGfx12HipWmmaDefaultOn;   // unset: the gfx12 default (Linux and, since tested there, Windows)
 }
 
 // STRATA_PA_TRIM (0 off, 1 padding rows out of LDS, 2 also 72-byte V rows; default PA_TRIM_DEFAULT) and STRATA_PA_RPF (0/1; default on):
@@ -2435,7 +2435,7 @@ bool qsa_prompt_attn_matrix_cores_requested() {
     int dev = 0;
     if (hipGetDevice(&dev) != hipSuccess) { (void) hipGetLastError(); return false; }
     const int mode = hip_wmma_mode_env(), arch = hip_wmma_arch(dev);
-    return mode != 0 && arch != 3 && !g_wmma_failed.load(std::memory_order_relaxed) && (mode >= 1 || (arch == 2 && strata::core::kGfx12PromptDefaultsOn));
+    return mode != 0 && arch != 3 && !g_wmma_failed.load(std::memory_order_relaxed) && (mode >= 1 || (arch == 2 && strata::core::kGfx12HipWmmaDefaultOn));
 #else
     return false;
 #endif

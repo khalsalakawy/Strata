@@ -307,10 +307,12 @@ inline float g_route_prior() {
 // token (a router the native one does not take: the Coder's 256 experts).  On by default on gfx906 builds, as before; on every
 // other backend OFF unless STRATA_ROUTE_WIN=1 (#3476: the PR measured +9% decode on a gfx1201 R9700 with bitwise equal outputs and
 // had it on for every HIP card; we have not repeated that measurement, so it is opt-in).  STRATA_ROUTE_WIN=0 turns it off on gfx906.
+// HIP: on by default.  Repeated on an RX 9070 XT (gfx1201), Windows, Qwen4-35B-A3B (256 experts top-8, --spec 2): the routing
+// 0.71 + 0.24 -> 0.36 + 0.12 ms of GPU time a window (GDN + QSA layers), the greedy reply token-for-token the same.
 inline bool route_window_on() {
     static const bool on = [] {
         const char* v = std::getenv("STRATA_ROUTE_WIN");
-#if defined(STRATA_HIP_GFX906)
+#if defined(STRATA_HIP_GFX906) || defined(STRATA_USE_HIP)
         return v == nullptr || v[0] != '0';
 #else
         return v != nullptr && v[0] == '1';
