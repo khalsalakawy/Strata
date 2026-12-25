@@ -3238,6 +3238,9 @@ bool d_covered_on(int t, const DevInfo& d) {
     if (t == T_Q5_0) return d.w12 ? q50_on(d) : q50_on(d) && f16::requested();   // gfx1151 has no int8 kernel for Q5_0 down (the F16 prompt set must be on); gfx12 has only the int8 one
     if (t == T_Q8_0 && !d.w12 && (f16::requested() || q8d_f16_default(d))) return true;
     if (t == T_Q8_0 && d.w12 && (q8d_hip_requested() || q8gu_hip_requested() || q6k_hip_requested())) return true;   // (behind an i-quant gate/up with Q8D, a Q8_0 one with Q8GU, a Q6_K one with Q6K: native_supported)
+    // A 2048 / 512 expert's K-quant down (UD-Q4_K_XL of Qwen3.6 / Qwen4 35B: Q5_K and Q6_K): a row is whole 256-value super-blocks there (KQD256), and the
+    // K-quant gate/up it runs behind writes the code sums its minimum term reads.  Without it such a model's layers all took native_expert_i8, half as fast.
+    if (t == T_Q5_K || t == T_Q6_K) return d.w12 && kq_on() && D_ROWS_K % 256 == 0;   // (behind a Q4_K / Q5_K gate/up only: native_supported)
     if (t == T_TQK7 || t == T_TQ2_T) return tq_hip_device(d);   // STRATA_PF_FUSED_TQ=1 on gfx12, gfx1151 by fused_tq_hip.hpp (behind a trellis gate/up only: native_supported)
     if (t == T_NVFP4) return d.g11_wmma && !d.w12 && h11p_wanted();   // gfx11 WMMA (STRATA_PF_F16=2): behind an NVFP4 gate/up only (native_supported)
 #else
@@ -3609,6 +3612,7 @@ bool native_supported(int gu_type, int d_type) {
     // d_covered_on takes a Q8_0 down on gfx12 for STRATA_PF_FUSED_Q8GU=1 too (behind a Q8_0 gate/up, returned above): an i-quant / K-quant gate/up
     // keeps its own rule (STRATA_PF_FUSED_Q8D=1 or the K-quant route's)
     if (d.w12 && d_type == T_Q8_0 && !kq_on() && !q8d_hip_requested()) return false;
+    if ((d_type == T_Q5_K || d_type == T_Q6_K) && gu_type != T_Q4_K && gu_type != T_Q5_K) return false;
 #endif
     if (!d.ok || !d_covered_on(d_type, d)) return false;
 #if !defined(__HIPCC__)
@@ -3878,6 +3882,8 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
         else if (g.d_type == T_Q5_0) STRATA_NW_D(T_Q5_0);
         else if (g.d_type == T_Q5_1) STRATA_NW_D(T_Q5_1);
         else if (g.d_type == T_Q8_0) STRATA_NW_D(T_Q8_0);
+        else if (g.d_type == T_Q5_K) native_w11_kernel<T_Q5_K, false><<<g_d, NW_THREADS, 0, s>>>(b, g, tb, ha8, src, nullptr, dm);   // (d_covered_on: gfx12, K whole super-blocks)
+        else if (g.d_type == T_Q6_K) native_w11_kernel<T_Q6_K, false><<<g_d, NW_THREADS, 0, s>>>(b, g, tb, ha8, src, nullptr, dm);
         else STRATA_NW_D(T_IQ4_NL);
 #undef STRATA_NW_D
 #undef STRATA_F16_LAUNCH

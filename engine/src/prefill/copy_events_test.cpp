@@ -1,6 +1,8 @@
 // Host test for include/strata/prefill/copy_events.hpp (#4005): the copied-event rules of the streamed prompt walk.
 #include "strata/prefill/copy_events.hpp"
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -12,7 +14,77 @@ static void check(bool ok, const char* what) {
     if (!ok) { std::printf("FAIL: %s\n", what); ++g_fail; }
 }
 
+// The staged walk as a model: two in-order streams, and each wait or record as the engine makes it.  A group must see all
+// of its copies, and a slot may be refilled only when the copy stream has waited for the launch that read it.
+struct StagedCount { int copies = 0, waits = 0, records = 0; bool ok = true; };
+static StagedCount staged_model(bool on, int slots, int group, int layers, unsigned seed, int every = 1) {
+    std::srand(seed);
+    StagedCount c;
+    std::vector<int64_t> copied((size_t) slots, 0), used((size_t) slots, 0);   // the stream position an event holds
+    std::vector<int64_t> filled((size_t) slots, 0), read((size_t) slots, 0);
+    std::vector<int> used_of((size_t) slots, 0);
+    std::vector<char> live((size_t) slots, 0);
+    for (int i = 0; i < slots; ++i) used_of[(size_t) i] = i;
+    int64_t copy_pos = 0, cs_pos = 0, cs_seen = 0, copy_seen = 0;   // what each stream has waited for on the other
+    for (int l = 0; l < layers; ++l) {
+        StagedCopyEvents ev(on, slots);
+        const int n = 1 + std::rand() % 120, resident = std::rand() % 101;
+        std::vector<char> res((size_t) n);
+        for (char& r : res) r = std::rand() % 100 < resident;
+        std::vector<int> slot((size_t) n, -1), open;
+        int next = 0, staged = 0, pending = 0;
+        for (int j = 0; j < n; ++j) {
+            const int j1 = std::min(n, (j / group + 1) * group);
+            while (staged < n && pending < slots - group && (staged < j1 || std::rand() % 4 != 0)) {
+                if (!res[(size_t) staged]) {
+                    const int sl = next;
+                    next = (next + 1) % slots;
+                    if (const int rb = ev.record_before((size_t) (staged / (group * every))); rb >= 0) { copied[(size_t) rb] = copy_pos; ++c.records; }
+                    if (live[(size_t) sl] && ev.wait_release(sl, used_of[(size_t) sl])) { copy_seen = std::max(copy_seen, used[(size_t) used_of[(size_t) sl]]); ++c.waits; }
+                    if (read[(size_t) sl] > copy_seen) c.ok = false;      // refilled under a launch that may still read it
+                    filled[(size_t) sl] = ++copy_pos;
+                    ++c.copies;
+                    if (ev.issued(sl)) { copied[(size_t) sl] = copy_pos; ++c.records; }
+                    live[(size_t) sl] = 1;
+                    slot[(size_t) staged] = sl;
+                    ++pending;
+                }
+                ++staged;
+            }
+            if (slot[(size_t) j] >= 0) { open.push_back(slot[(size_t) j]); --pending; }
+            if (((j + 1) % group == 0 || j + 1 == n) && !open.empty()) {
+                bool rec = false;
+                const int on_slot = ev.wait_copied(open.back(), rec);
+                if (rec) { copied[(size_t) on_slot] = copy_pos; ++c.records; }
+                if (on_slot >= 0) { cs_seen = std::max(cs_seen, copied[(size_t) on_slot]); ++c.waits; }
+                ++cs_pos;
+                for (int sl : open) { if (filled[(size_t) sl] > cs_seen) c.ok = false; read[(size_t) sl] = cs_pos; }
+                const int rel = open.back();
+                used[(size_t) rel] = cs_pos;
+                for (int sl : open) used_of[(size_t) sl] = rel;
+                ev.released(rel, open.data(), (int) open.size());
+                open.clear();
+            }
+        }
+    }
+    return c;
+}
+
 int main() {
+    {
+        bool ok = true, old_ok = true;
+        long long copies = 0, calls = 0, old_calls = 0;
+        for (unsigned seed = 1; seed <= 3000; ++seed) {
+            const StagedCount a = staged_model(true, 32, 16, 12, seed), b = staged_model(false, 32, 16, 12, seed);
+            ok = ok && a.ok && staged_model(true, 96, 16, 12, seed, 1 + (int) (seed % 6)).ok;
+            old_ok = old_ok && b.ok && b.records == b.copies;
+            copies += a.copies; calls += a.waits + a.records; old_calls += b.waits + b.records;
+        }
+        check(ok, "staged walk: every group sees its copies and no slot is refilled while it is read");
+        check(old_ok, "staged walk, off: an event per copy, as before");
+        check(calls * 4 < old_calls, "staged walk: under a quarter of the waits and events it made before");
+        std::printf("staged walk: %lld copies, %lld waits and events (one per copy: %lld)\n", copies, calls, old_calls);
+    }
     check(copy_event_every_from(0) == 1 && copy_event_every_from(1) == 1 && copy_event_every_from(-5) == 1, "unset / 0 / 1 / negative: every entry");
     check(copy_event_every_from(2) == 2 && copy_event_every_from(16) == 16 && copy_event_every_from(64) == 64, "2..64 as given");
     check(copy_event_every_from(65) == 64 && copy_event_every_from(100000) == 64, "above 64 is 64");
