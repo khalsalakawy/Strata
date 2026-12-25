@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <istream>
 #include <optional>
 #include <string>
@@ -139,6 +140,23 @@ inline int64_t auto_conversation_cache_mib(std::optional<uint64_t> available, in
 }
 
 std::optional<uint64_t> conversation_mem_available(std::istream& meminfo);
+
+/// The floor (MiB) for a snapshot that is only in RAM on its way to or from the SSD tier.  The parking floor
+/// (--conversation-cache-min-free-mib) is what a parked conversation leaves free for as long as it stays; this copy is gone again
+/// once it is written (or restored), so it may go lower - never above the parking floor.  STRATA_SPILL_FLOOR_MIB sets it.
+inline int64_t spill_transit_floor_mib(int64_t min_free_mib, const char* env) {
+    int64_t mib = 3072;
+    if (env != nullptr && env[0] != '\0') {
+        char* end = nullptr;
+        const long long v = std::strtoll(env, &end, 10);
+        if (end != env && *end == '\0' && v >= 0) mib = v;
+    }
+    return mib < min_free_mib ? mib : min_free_mib;
+}
+
+/// The budget (MiB) of a cache the automatic sizing turned off while an SSD tier is possible: room for the running state of a
+/// short side request.  A real conversation does not fit and goes to the SSD tier.
+inline constexpr int64_t kSsdOnlyCacheMib = 256;
 
 inline bool conversation_memory_admit(std::optional<uint64_t> available,
                                       uint64_t allocation, uint64_t floor) {

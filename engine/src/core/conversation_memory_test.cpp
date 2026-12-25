@@ -159,6 +159,18 @@ int main() {
     check(auto_conversation_cache_mib(GiB(40), 2560) == 8192, "capped at 8 GiB");
     check(auto_conversation_cache_mib(GiB(1000), 0) == 8192, "a big server: still the cap");
     check(auto_conversation_cache_mib(GiB(40), 1000000) == 0, "a floor above the RAM: off, no underflow");
+    // the floor of a snapshot on its way to or from the SSD tier
+    check(spill_transit_floor_mib(8192, nullptr) == 3072, "transit floor: the default");
+    check(spill_transit_floor_mib(8192, "") == 3072, "transit floor: empty is the default");
+    check(spill_transit_floor_mib(2560, nullptr) == 2560, "transit floor: never above the parking floor");
+    check(spill_transit_floor_mib(8192, "4096") == 4096, "transit floor: the environment sets it");
+    check(spill_transit_floor_mib(8192, "9000") == 8192, "transit floor: the environment cannot pass the parking floor");
+    check(spill_transit_floor_mib(8192, "-1") == 3072 && spill_transit_floor_mib(8192, "4G") == 3072, "transit floor: malformed is the default");
+    check(!conversation_memory_admit(GiB(7), GiB(3), GiB(8)) &&
+          conversation_memory_admit(GiB(7), GiB(3), (uint64_t) spill_transit_floor_mib(8192, nullptr) << 20),
+          "7 GiB free, 3 GiB snapshot: refused in RAM, admitted on its way to the SSD");
+    check(!conversation_memory_admit(GiB(5), GiB(3), (uint64_t) spill_transit_floor_mib(8192, nullptr) << 20),
+          "5 GiB free, 3 GiB snapshot: refused on both");
     // Test the real provider without assuming any particular amount of free RAM.
     const auto available = available_host_bytes();
     check(!available || conversation_memory_admit(available, 0, 0), "provider returns bytes or unknown");
